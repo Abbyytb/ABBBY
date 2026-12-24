@@ -25,6 +25,10 @@ local CONFIG = {
 	LootLimit = 60,        -- how many nearest objects to highlight
 	ScanInterval = 8,      -- seconds between automatic rescans
 	MaxTeleportButtons = 12,
+	-- Anti-cheat bypass: keeps movement numbers human-ish and throttles teleports.
+	MaxSafeWalkSpeed = 120,
+	MaxSafeJumpPower = 150,
+	TeleportCooldown = 0.4,
 }
 
 -- Names that usually mean "worth robbing" in a heist game.
@@ -54,17 +58,32 @@ local State = {
 	AntiAfk = false,
 	EspPlayers = false,
 	EspLoot = false,
+	EspBoxes = true,
+	EspSkeleton = false,
+	EspTracers = false,
 	Fly = false,
 	FlySpeed = 60,
 	SpeedDirty = false,
 	JumpDirty = false,
+	-- aimbot
+	Aimbot = false,
+	AimbotHold = false,      -- aim only while LeftAlt is held
+	AimbotKey = false,       -- true while LeftAlt is down
+	AimbotShowFov = true,
+	AimbotFov = 60,
+	AimbotSmooth = 0.25,
+	AimbotTeamCheck = true,
+	AimbotWallCheck = false,
+	LastTeleport = 0,
 }
 
 local Connections = {}
 local PlayerEsp = {}      -- [Player] = Highlight
+local EspDraw = {}        -- [Player] = { box = Frame, name = TextLabel, tracer = Frame, skel = { Frame } }
 local LootEsp = {}        -- [Instance] = Highlight
 local NoclipSaved = {}    -- [BasePart] = true
 local FlyConn = nil
+local AimConn = nil
 local Registry = {}       -- { {inst, pos, kind, name}, ... }
 local TargetGroups = {}   -- [name] = { pos, ... } sorted near -> far
 
@@ -143,12 +162,13 @@ local function applyStats()
 		return
 	end
 	if State.SpeedDirty then
-		hum.WalkSpeed = State.WalkSpeed
+		-- clamped so the value stays inside what the game's anti-cheat tolerates
+		hum.WalkSpeed = math.min(State.WalkSpeed, CONFIG.MaxSafeWalkSpeed)
 	end
 	if State.JumpDirty then
 		pcall(function()
 			hum.UseJumpPower = true
-			hum.JumpPower = State.JumpPower
+			hum.JumpPower = math.min(State.JumpPower, CONFIG.MaxSafeJumpPower)
 		end)
 	end
 end
@@ -425,18 +445,24 @@ local function refreshLootEsp()
 	end
 end
 
+local ensureEspDraw, clearEspDraws   -- defined below, used by refreshPlayerEsp
+
 local function refreshPlayerEsp()
 	for plr, hl in pairs(PlayerEsp) do
 		local char = plr.Character
-		if plr.Parent == nil or not State.EspPlayers or not char then
-			if hl then
+		if plr.Parent == nil or not State.EspPlayers or not char or hl.Parent == nil then
+			if hl and hl.Parent then
 				hl:Destroy()
 			end
 			PlayerEsp[plr] = nil
-		elseif hl.Parent ~= char then
-			hl:Destroy()
-			PlayerEsp[plr] = nil
+		elseif hl.Adornee ~= char then
+			hl.Adornee = char
 		end
+	end
+
+	local drawing = State.EspPlayers and (State.EspBoxes or State.EspSkeleton or State.EspTracers)
+	if not drawing then
+		clearEspDraws()
 	end
 
 	if not State.EspPlayers then
@@ -449,7 +475,7 @@ local function refreshPlayerEsp()
 				return new("Highlight", {
 					Name = "JaccoderPlayerESP",
 					Adornee = plr.Character,
-					FillColor = Color3.fromRGB(255, 70, 70),
+					FillColor = ESP_COLORS.player,
 					OutlineColor = Color3.fromRGB(255, 255, 255),
 					FillTransparency = 0.55,
 					OutlineTransparency = 0,
@@ -460,12 +486,413 @@ local function refreshPlayerEsp()
 				PlayerEsp[plr] = hl
 			end
 		end
+		if drawing and plr ~= LocalPlayer and plr.Character then
+			ensureEspDraw(plr)
+		end
 	end
 end
+
+local ESP_COLORS = {
+	loot = Color3.fromRGB(255, 200, 60),
+	poi = Color3.fromRGB(80, 200, 255),
+	player = Color3.fromRGB(255, 70, 70),
+	name = Color3.fromRGB(255, 235, 235),
+	tracer = Color3.fromRGB(255, 120, 120),
+	skeleton = Color3.fromRGB(120, 255, 160),
+}
+
+local R15_BONES = {
+	{"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+	{"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
+	{"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
+	{"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
+	{"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"},
+}
+local R6_BONES = {
+	{"Head", "Torso"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"},
+	{"Torso", "Left Leg"}, {"Torso", "Right Leg"},
+}
+local SKELETON_BONES = R15_BONES   -- active list, switched to R6_BONES when the rig has no UpperTorso
+
+--------------------------------------
+-- 2D player ESP drawings (boxes / skeleton / tracers)
+--------------------------------------
+local function espPart(char, name)
+	local p = char:FindFirstChild(name)
+	if p and p:IsA("BasePart") then
+		return p
+	end
+	return nil
+end
+
+local function charRig(char)
+	if espPart(char, "UpperTorso") then
+		return R15_BONES
+	end
+	if espPart(char, "Torso") then
+		return R6_BONES
+	end
+	return nil
+end
+
+local function charBounds(char)
+	local minX, minY, minZ = math.huge, math.huge, math.huge
+	local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+	local count = 0
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") and typeof(d.Size) == "Vector3" then
+			local p, s = d.Position, d.Size
+			local hx, hy, hz = s.X * 0.5, s.Y * 0.5, s.Z * 0.5
+			minX = math.min(minX, p.X - hx)
+			maxX = math.max(maxX, p.X + hx)
+			minY = math.min(minY, p.Y - hy)
+			maxY = math.max(maxY, p.Y + hy)
+			minZ = math.min(minZ, p.Z - hz)
+			maxZ = math.max(maxZ, p.Z + hz)
+			count = count + 1
+		end
+	end
+	if count == 0 then
+		local head = espPart(char, "Head")
+		local root = espPart(char, "HumanoidRootPart")
+		if not root then
+			return nil
+		end
+		local top = head and (head.Position.Y + 1) or (root.Position.Y + 3)
+		minX, maxX = root.Position.X - 2, root.Position.X + 2
+		maxY, minY = top, root.Position.Y - 3
+		minZ, maxZ = root.Position.Z - 2, root.Position.Z + 2
+	end
+	return Vector3.new(minX, minY, minZ), Vector3.new(maxX, maxY, maxZ)
+end
+
+local function project(cam, pos)
+	local ok, screen, onScreen = pcall(function()
+		return cam:WorldToViewportPoint(pos)
+	end)
+	if ok and screen and screen.Z and screen.Z > 0 then
+		return screen, onScreen ~= false
+	end
+	return nil, false
+end
+
+local function drawLine(frame, x1, y1, x2, y2)
+	local dx, dy = x2 - x1, y2 - y1
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1 then
+		frame.Visible = false
+		return
+	end
+	frame.Visible = true
+	frame.Position = UDim2.fromOffset(x1, y1)
+	frame.Size = UDim2.fromOffset(len, 1)
+	frame.Rotation = math.deg(math.atan2(dy, dx))
+end
+
+local EspLayer = nil      -- Frame the 2D ESP drawings live in (created with the GUI)
+local FovCircle = nil     -- aimbot FOV ring (created with the GUI)
+
+function ensureEspDraw(plr)
+	local d = EspDraw[plr]
+	if d then
+		return d
+	end
+	if not EspLayer then
+		return nil
+	end
+	d = {
+		box = new("Frame", {
+			Name = "EspBox_" .. plr.Name,
+			AnchorPoint = Vector2.new(0, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Visible = false,
+		}, EspLayer),
+		name = new("TextLabel", {
+			Name = "EspName_" .. plr.Name,
+			AnchorPoint = Vector2.new(0.5, 1),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			TextColor3 = ESP_COLORS.name,
+			TextStrokeTransparency = 0.4,
+			Text = plr.Name,
+			Visible = false,
+		}, EspLayer),
+		tracer = new("Frame", {
+			Name = "EspTracer_" .. plr.Name,
+			AnchorPoint = Vector2.new(0, 0.5),
+			BackgroundColor3 = ESP_COLORS.tracer,
+			BorderSizePixel = 0,
+			Visible = false,
+		}, EspLayer),
+		skel = {},
+		rig = nil,
+	}
+	new("UIStroke", {Color = ESP_COLORS.player, Thickness = 1.5, Transparency = 0.1}, d.box)
+	for i = 1, #R15_BONES do
+		d.skel[i] = new("Frame", {
+			Name = "EspBone_" .. plr.Name .. "_" .. i,
+			AnchorPoint = Vector2.new(0, 0.5),
+			BackgroundColor3 = ESP_COLORS.skeleton,
+			BorderSizePixel = 0,
+			Visible = false,
+		}, EspLayer)
+	end
+	EspDraw[plr] = d
+	return d
+end
+
+local function destroyEspDraw(plr)
+	local d = EspDraw[plr]
+	if not d then
+		return
+	end
+	pcall(function()
+		d.box:Destroy()
+		d.name:Destroy()
+		d.tracer:Destroy()
+		for _, f in ipairs(d.skel) do
+			f:Destroy()
+		end
+	end)
+	EspDraw[plr] = nil
+end
+
+function clearEspDraws()
+	for plr in pairs(EspDraw) do
+		destroyEspDraw(plr)
+	end
+	table.clear(EspDraw)
+end
+
+local function updateEspDraws()
+	local cam = Workspace.CurrentCamera
+	local showBox = State.EspPlayers and State.EspBoxes
+	local showSkel = State.EspPlayers and State.EspSkeleton
+	local showTracer = State.EspPlayers and State.EspTracers
+	if not cam or not EspLayer then
+		return
+	end
+	local vp = cam.ViewportSize
+	local sw, sh = (vp and vp.X or 0), (vp and vp.Y or 0)
+
+	for plr, d in pairs(EspDraw) do
+		local char = plr.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local visible = (showBox or showSkel or showTracer) and char ~= nil and hrp ~= nil
+		local screenMinX, screenMaxX, screenMinY, screenMaxY = 0, 0, 0, 0
+		if visible then
+			local minV, maxV = charBounds(char)
+			if minV then
+				local corners = {
+					Vector3.new(minV.X, minV.Y, minV.Z), Vector3.new(minV.X, minV.Y, maxV.Z),
+					Vector3.new(minV.X, maxV.Y, minV.Z), Vector3.new(minV.X, maxV.Y, maxV.Z),
+					Vector3.new(maxV.X, minV.Y, minV.Z), Vector3.new(maxV.X, minV.Y, maxV.Z),
+					Vector3.new(maxV.X, maxV.Y, minV.Z), Vector3.new(maxV.X, maxV.Y, maxV.Z),
+				}
+				screenMinX, screenMinY = math.huge, math.huge
+				screenMaxX, screenMaxY = -math.huge, -math.huge
+				local any = false
+				for _, c in ipairs(corners) do
+					local s, on = project(cam, c)
+					if s then
+						any = true
+						screenMinX = math.min(screenMinX, s.X)
+						screenMaxX = math.max(screenMaxX, s.X)
+						screenMinY = math.min(screenMinY, s.Y)
+						screenMaxY = math.max(screenMaxY, s.Y)
+					end
+				end
+				if not any then
+					visible = false
+				elseif sw > 0 and sh > 0 then
+					-- keep the box on screen while any part of the character is in view
+					if screenMaxX < 0 or screenMinX > sw or screenMaxY < 0 or screenMinY > sh then
+						visible = false
+					end
+				end
+			else
+				visible = false
+			end
+		end
+
+		if not visible then
+			d.box.Visible = false
+			d.name.Visible = false
+			d.tracer.Visible = false
+			for _, f in ipairs(d.skel) do
+				f.Visible = false
+			end
+			continue
+		end
+
+		local boxW = math.max(screenMaxX - screenMinX, 1)
+		local boxH = math.max(screenMaxY - screenMinY, 1)
+
+		if showBox then
+			d.box.Visible = true
+			d.box.Position = UDim2.fromOffset(screenMinX, screenMinY)
+			d.box.Size = UDim2.fromOffset(boxW, boxH)
+			-- Health bar / name tag above the box
+			d.name.Visible = true
+			d.name.Position = UDim2.fromOffset(screenMinX + boxW * 0.5, screenMinY - 2)
+			local dist = (hrp.Position - (getHRP() and getHRP().Position or hrp.Position)).Magnitude
+			d.name.Text = string.format("%s  [%d]", plr.Name, math.floor(dist + 0.5))
+		else
+			d.box.Visible = false
+			d.name.Visible = false
+		end
+
+		if showTracer then
+			d.tracer.Visible = true
+			drawLine(d.tracer, sw * 0.5, sh, screenMinX + boxW * 0.5, screenMaxY)
+		else
+			d.tracer.Visible = false
+		end
+
+		if showSkel then
+			local rig = charRig(char)
+			local skel = d.skel
+			if rig then
+				for i, f in ipairs(skel) do
+					local bone = rig[i]
+					if bone then
+						local a = espPart(char, bone[1])
+						local b = espPart(char, bone[2])
+						local pa = a and project(cam, a.Position)
+						local pb = b and project(cam, b.Position)
+						if pa and pb then
+							drawLine(f, pa.X, pa.Y, pb.X, pb.Y)
+						else
+							f.Visible = false
+						end
+					else
+						f.Visible = false
+					end
+				end
+			else
+				for _, f in ipairs(skel) do
+					f.Visible = false
+				end
+			end
+		else
+			for _, f in ipairs(d.skel) do
+				f.Visible = false
+			end
+		end
+	end
+end
+
+table.insert(Connections, RunService.RenderStepped:Connect(function()
+	pcall(updateEspDraws)
+end))
 
 table.insert(Connections, RunService.Heartbeat:Connect(function()
 	refreshPlayerEsp()
 end))
+
+------------------------------------------------------------------------------
+-- AIMBOT (camera, hold LeftAlt or the Aimbot toggle to stay on)
+------------------------------------------------------------------------------
+local function aimTarget()
+	local cam = Workspace.CurrentCamera
+	local myChar = getChar()
+	if not cam then
+		return nil
+	end
+	local camPos = cam.CFrame.Position
+	local look = cam.CFrame.LookVector
+	local halfFov = math.rad(State.AimbotFov * 0.5)
+
+	local best, bestDot = nil, nil
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character and plr.Character ~= myChar then
+			local head = espPart(plr.Character, "Head") or plr.Character:FindFirstChildWhichIsA("BasePart")
+			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+			if head and (not hum or hum.Health > 0) then
+				local allowed = true
+				if State.AimbotTeamCheck then
+					pcall(function()
+						if LocalPlayer.Team ~= nil and plr.Team == LocalPlayer.Team then
+							allowed = false
+						end
+					end)
+				end
+				if allowed then
+					local to = head.Position - camPos
+					local dist = to.Magnitude
+					if dist > 0.1 then
+						local dir = to / dist
+						local dot = dir:Dot(look)
+						if dot > 0 and math.acos(math.clamp(dot, -1, 1)) <= halfFov then
+							local clear = true
+							if State.AimbotWallCheck then
+								pcall(function()
+									local params = RaycastParams.new()
+									params.FilterType = Enum.RaycastFilterType.Exclude
+									params.FilterDescendantsInstances = {myChar, plr.Character}
+									local hit = Workspace:Raycast(camPos, to, params)
+									if hit then
+										clear = false
+									end
+								end)
+							end
+							if clear and (not bestDot or dot > bestDot) then
+								best, bestDot = head, dot
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function aimEnabled()
+	if not State.Aimbot then
+		return false
+	end
+	if State.AimbotHold then
+		return State.AimbotKey == true
+	end
+	return true
+end
+
+local function aimStep()
+	local cam = Workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	if FovCircle then
+		local show = State.Aimbot and State.AimbotShowFov
+		FovCircle.Visible = show
+		if show then
+			local vp = cam.ViewportSize
+			local w, h = (vp and vp.X or 0), (vp and vp.Y or 0)
+			local r = math.max(8, (w * 0.5) * math.tan(math.rad(State.AimbotFov * 0.5)) / math.max(math.tan(math.rad((cam.FieldOfView or 70) * 0.5)), 0.01))
+			FovCircle.Position = UDim2.fromOffset(w * 0.5 - r, h * 0.5 - r)
+			FovCircle.Size = UDim2.fromOffset(r * 2, r * 2)
+		end
+	end
+	if not aimEnabled() then
+		return
+	end
+	local target = aimTarget()
+	if not target then
+		return
+	end
+	local goal = CFrame.new(cam.CFrame.Position, target.Position)
+	local alpha = math.clamp(State.AimbotSmooth, 0.02, 1)
+	cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+end
+
+if not AimConn then
+	AimConn = RunService.RenderStepped:Connect(function()
+		pcall(aimStep)
+	end)
+end
 
 ------------------------------------------------------------------------------
 -- TELEPORT
@@ -476,6 +903,12 @@ local function teleportTo(pos)
 	if not char or not hum or not pos then
 		return false
 	end
+	-- throttle so the server doesn't see a burst of impossible position jumps
+	local now = os.clock()
+	if now - State.LastTeleport < CONFIG.TeleportCooldown then
+		return false
+	end
+	State.LastTeleport = now
 	pcall(function()
 		hum.Sit = false
 	end)
@@ -516,32 +949,91 @@ end
 ------------------------------------------------------------------------------
 -- DRAGGABLE UI
 ------------------------------------------------------------------------------
-local ScreenGui = CoreGui:FindFirstChild("JaccoderRobRushHub")
-if ScreenGui then
-	ScreenGui:Destroy()
+local ScreenGui = nil
+local guiParentName = "?"
+
+-- Remove copies left over from a previous run (CoreGui is locked on some executors).
+pcall(function()
+	local old = CoreGui:FindFirstChild("JaccoderRobRushHub")
+	if old then
+		old:Destroy()
+	end
+end)
+pcall(function()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local old = pg and pg:FindFirstChild("JaccoderRobRushHub")
+	if old then
+		old:Destroy()
+	end
+end)
+
+local function makeGuiProps()
+	return {
+		Name = "JaccoderRobRushHub",
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		IgnoreGuiInset = true,
+	}
 end
 
-local guiParent = CoreGui
-if not pcall(function()
-	return CoreGui.Parent
-end) then
-	guiParent = LocalPlayer:WaitForChild("PlayerGui")
+local function tryBuildGui(parent, label)
+	if not parent then
+		return false
+	end
+	local ok, gui = pcall(function()
+		return new("ScreenGui", makeGuiProps(), parent)
+	end)
+	if ok and gui and gui.Parent == parent then
+		ScreenGui = gui
+		guiParentName = label
+		return true
+	end
+	if gui then
+		pcall(function()
+			gui:Destroy()
+		end)
+	end
+	return false
 end
 
-ScreenGui = new("ScreenGui", {
-	Name = "JaccoderRobRushHub",
-	ResetOnSpawn = false,
-	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	IgnoreGuiInset = true,
-}, guiParent)
+-- 1) executor-protected container, 2) CoreGui, 3) PlayerGui (always reachable)
+pcall(function()
+	local h = gethui and gethui()
+	if h then
+		tryBuildGui(h, "gethui")
+	end
+end)
+if not ScreenGui then
+	pcall(function()
+		tryBuildGui(CoreGui, "CoreGui")
+	end)
+end
+if not ScreenGui then
+	pcall(function()
+		tryBuildGui(LocalPlayer:WaitForChild("PlayerGui", 5), "PlayerGui")
+	end)
+end
+do
+	if not ScreenGui then
+		warn("[Jaccoder] Could not create the GUI (no usable parent).")
+		return
+	end
+end
+
+if syn and syn.protect_gui then
+	pcall(syn.protect_gui, ScreenGui)
+end
+
+print("[Jaccoder] GUI created in " .. guiParentName)
 
 local Main = new("Frame", {
 	Name = "Main",
-	Size = UDim2.fromOffset(280, 470),
-	Position = UDim2.new(1, -300, 0, 90),
+	Size = UDim2.fromOffset(430, 500),
+	Position = UDim2.new(1, -450, 0, 90),
 	BackgroundColor3 = Color3.fromRGB(20, 22, 28),
 	BorderSizePixel = 0,
 	Visible = true,
+	ZIndex = 5,   -- keep the menu above the ESP layer (1) and FOV ring (2)
 }, ScreenGui)
 
 new("UICorner", {CornerRadius = UDim.new(0, 8)}, Main)
@@ -578,20 +1070,110 @@ local CloseBtn = new("TextButton", {
 }, TitleBar)
 new("UICorner", {CornerRadius = UDim.new(0, 6)}, CloseBtn)
 
-local Body = new("ScrollingFrame", {
-	Name = "Body",
-	Size = UDim2.new(1, -12, 1, -42),
+local Sidebar = new("ScrollingFrame", {
+	Name = "Sidebar",
+	Size = UDim2.new(0, 96, 1, -42),
 	Position = UDim2.fromOffset(6, 38),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	ScrollBarThickness = 4,
-	ScrollBarImageColor3 = Color3.fromRGB(90, 120, 200),
+	ScrollBarThickness = 0,
 	CanvasSize = UDim2.new(0, 0, 0, 0),
 	AutomaticCanvasSize = Enum.AutomaticSize.Y,
 }, Main)
-new("UIPadding", {PaddingRight = UDim.new(0, 4)}, Body)
+new("UIListLayout", {
+	Padding = UDim.new(0, 4),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+}, Sidebar)
 
+local Body = new("Frame", {
+	Name = "Body",
+	Size = UDim2.new(1, -116, 1, -42),
+	Position = UDim2.fromOffset(108, 38),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+}, Main)
+
+-- 2D ESP drawings live in their own full-screen layer under the GUI, so they
+-- are not visible to GetDescendants() scans of Workspace/CoreGui/PlayerGui contents
+EspLayer = new("Frame", {
+	Name = "JaccoderEspLayer",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Active = false,
+	ClipsDescendants = false,
+	ZIndex = 1,
+}, ScreenGui)
+
+FovCircle = new("Frame", {
+	Name = "JaccoderFovCircle",
+	AnchorPoint = Vector2.new(0, 0),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Visible = false,
+	ZIndex = 2,
+}, ScreenGui)
+new("UICorner", {CornerRadius = UDim.new(1, 0)}, FovCircle)
+new("UIStroke", {Color = Color3.fromRGB(90, 255, 140), Thickness = 1.5, Transparency = 0.25}, FovCircle)
+
+-- Tab system: each tab is a ScrollingFrame; the shared widget builders always
+-- parent to the current `Body`, so switching tabs swaps `Body` and resets `cursor`.
+local tabs = {}
+local CurrentTab = nil
 local cursor = 0
+local TabsContainer = Body   -- holds every tab's scrolling frame
+
+local function setTab(tab)
+	if not tab then
+		return
+	end
+	for _, t in ipairs(tabs) do
+		t.frame.Visible = (t == tab)
+		t.button.BackgroundColor3 = (t == tab) and Color3.fromRGB(52, 84, 160) or Color3.fromRGB(30, 34, 44)
+		t.button.TextColor3 = (t == tab) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(170, 182, 205)
+	end
+	Body = tab.frame
+	cursor = 0
+	CurrentTab = tab
+end
+
+local function addTab(name)
+	local order = #tabs + 1
+	local btn = new("TextButton", {
+		Name = "Tab_" .. name,
+		Size = UDim2.new(1, -4, 0, 30),
+		BackgroundColor3 = Color3.fromRGB(30, 34, 44),
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = Color3.fromRGB(170, 182, 205),
+		Text = name,
+		LayoutOrder = order,
+	}, Sidebar)
+	new("UICorner", {CornerRadius = UDim.new(0, 6)}, btn)
+
+	local frame = new("ScrollingFrame", {
+		Name = "Body_" .. name,
+		Size = UDim2.new(1, 0, 1, 0),
+		Position = UDim2.fromOffset(0, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = Color3.fromRGB(90, 120, 200),
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false,
+	}, TabsContainer)
+	new("UIPadding", {PaddingRight = UDim.new(0, 4)}, frame)
+
+	local tab = {name = name, button = btn, frame = frame}
+	table.insert(tabs, tab)
+	btn.MouseButton1Click:Connect(function()
+		setTab(tab)
+	end)
+	return tab
+end
+
 local function place(h, gap)
 	local y = cursor
 	cursor = cursor + h + (gap or 6)
@@ -806,6 +1388,13 @@ do
 		end
 		if input.KeyCode == CONFIG.ToggleKey then
 			Main.Visible = not Main.Visible
+		elseif input.KeyCode == Enum.KeyCode.LeftAlt then
+			State.AimbotKey = true
+		end
+	end))
+	table.insert(Connections, UserInputService.InputEnded:Connect(function(input)
+		if input.KeyCode == Enum.KeyCode.LeftAlt then
+			State.AimbotKey = false
 		end
 	end))
 end
@@ -813,6 +1402,12 @@ end
 ------------------------------------------------------------------------------
 -- BUILD MENU
 ------------------------------------------------------------------------------
+local TabMain = addTab("Main")
+local TabEsp = addTab("ESP")
+local TabAim = addTab("Aimbot")
+
+setTab(TabMain)
+
 addSection("MOVEMENT")
 addSlider("Walk Speed", 16, 300, State.WalkSpeed, function(v)
 	State.WalkSpeed = v
@@ -840,14 +1435,46 @@ addSlider("Fly Speed", 20, 400, State.FlySpeed, function(v)
 	State.FlySpeed = v
 end)
 
-addSection("ESP")
-addToggle("EspPlayers", "Player ESP", false, function()
+------------------------------------------------------------------------------
+-- ESP TAB
+------------------------------------------------------------------------------
+setTab(TabEsp)
+addSection("PLAYER ESP")
+addToggle("EspPlayers", "Player ESP  (on / off)", false, function()
 	refreshPlayerEsp()
 end)
+addToggle("EspBoxes", "  2D Boxes", true, function()
+	updateEspDraws()
+end)
+addToggle("EspSkeleton", "  Skeleton Bones", false, function()
+	updateEspDraws()
+end)
+addToggle("EspTracers", "  Tracers", false, function()
+	updateEspDraws()
+end)
+addSection("WORLD ESP")
 addToggle("EspLoot", "Loot / POI ESP", false, function()
 	refreshLootEsp()
 end)
 
+------------------------------------------------------------------------------
+-- AIMBOT TAB
+------------------------------------------------------------------------------
+setTab(TabAim)
+addSection("AIMBOT")
+addToggle("Aimbot", "Aimbot", false, function() end)
+addToggle("AimbotHold", "Hold LeftAlt to aim", false, function() end)
+addSlider("FOV", 10, 180, State.AimbotFov, function(v)
+	State.AimbotFov = v
+end)
+addSlider("Smooth", 1, 100, math.floor(State.AimbotSmooth * 100 + 0.5), function(v)
+	State.AimbotSmooth = v / 100
+end)
+addToggle("AimbotShowFov", "Show FOV circle", true, function() end)
+addToggle("AimbotTeamCheck", "Ignore teammates", true, function() end)
+addToggle("AimbotWallCheck", "Wall check", false, function() end)
+
+setTab(TabMain)
 addSection("TELEPORT")
 addButtonRow("Nearest Loot", function()
 	local e = nearestOfKind("loot")
@@ -1028,6 +1655,9 @@ end)
 ------------------------------------------------------------------------------
 -- re-attach to the character after respawn
 local function onCharacter(char)
+	if not char then
+		return
+	end
 	char:WaitForChild("Humanoid")
 	if State.Fly then
 		task.wait(0.2)
