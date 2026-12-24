@@ -93,10 +93,20 @@ local TargetGroups = {}   -- [name] = { pos, ... } sorted near -> far
 local function new(cls: string, props: {[string]: any}?, parent: Instance?): any
 	local obj: any = Instance.new(cls)
 	for k, v in pairs(props or {}) do
-		obj[k] = v
+		local ok, err = pcall(function()
+			obj[k] = v
+		end)
+		if not ok then
+			warn("[Jaccoder] " .. cls .. "." .. tostring(k) .. " rejected: " .. tostring(err))
+		end
 	end
 	if parent then
-		obj.Parent = parent
+		local ok, err = pcall(function()
+			obj.Parent = parent
+		end)
+		if not ok then
+			warn("[Jaccoder] " .. cls .. ".Parent rejected: " .. tostring(err))
+		end
 	end
 	return obj
 end
@@ -1026,6 +1036,10 @@ end
 
 print("[Jaccoder] GUI created in " .. guiParentName)
 
+-- Build the whole UI in a protected block so a runtime error is reported instead
+-- of leaving a half-built (empty) window with no explanation.
+local __buildOk, __buildErr = pcall(function()
+
 local Main = new("Frame", {
 	Name = "Main",
 	Size = UDim2.fromOffset(430, 500),
@@ -1696,3 +1710,26 @@ task.spawn(function()
 end)
 
 print("[Jaccoder] ROB RUSH hub loaded. Press RightShift to toggle the menu.")
+end)
+
+if not __buildOk then
+	warn("[Jaccoder] UI build error: " .. tostring(__buildErr))
+	print("[Jaccoder] UI build error: " .. tostring(__buildErr))
+	local okLabel = pcall(function()
+		local lbl = new("TextLabel", {
+			Size = UDim2.new(1, -20, 0, 120),
+			Position = UDim2.new(0, 10, 0, 40),
+			BackgroundTransparency = 1,
+			TextWrapped = true,
+			Font = Enum.Font.Code,
+			TextSize = 12,
+			TextColor3 = Color3.fromRGB(255, 150, 150),
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Text = "UI error: " .. tostring(__buildErr),
+		}, ScreenGui)
+		-- keep the message above everything else in the window
+		lbl.ZIndex = 50
+	end)
+	if not okLabel then end
+end
