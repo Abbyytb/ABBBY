@@ -1040,75 +1040,99 @@ print("[Jaccoder] GUI created in " .. guiParentName)
 -- of leaving a half-built (empty) window with no explanation.
 local __buildOk, __buildErr = pcall(function()
 
+local ACCENT = Color3.fromRGB(0, 210, 255)
+local BG_COLOR = Color3.fromRGB(16, 18, 26)
+local ROW_COLOR = Color3.fromRGB(32, 38, 54)
+local TEXT_MAIN = Color3.fromRGB(230, 236, 250)
+local TEXT_DIM = Color3.fromRGB(150, 162, 188)
+
+-- Window: header on top, horizontal tab strip under it, content area below.
 local Main = new("Frame", {
 	Name = "Main",
-	Size = UDim2.fromOffset(430, 500),
-	Position = UDim2.new(1, -450, 0, 90),
-	BackgroundColor3 = Color3.fromRGB(20, 22, 28),
+	Size = UDim2.fromOffset(420, 470),
+	Position = UDim2.new(0, 40, 0, 60),
+	BackgroundColor3 = BG_COLOR,
 	BorderSizePixel = 0,
 	Visible = true,
+	ClipsDescendants = true,
+	Active = true,
 	ZIndex = 5,   -- keep the menu above the ESP layer (1) and FOV ring (2)
 }, ScreenGui)
+new("UICorner", {CornerRadius = UDim.new(0, 10)}, Main)
+new("UIStroke", {Color = ACCENT, Thickness = 1.5, Transparency = 0.4}, Main)
 
-new("UICorner", {CornerRadius = UDim.new(0, 8)}, Main)
-new("UIStroke", {Color = Color3.fromRGB(70, 130, 255), Thickness = 1.5}, Main)
-
-local TitleBar = new("Frame", {
-	Name = "TitleBar",
-	Size = UDim2.new(1, 0, 0, 34),
-	BackgroundColor3 = Color3.fromRGB(30, 34, 44),
+local Header = new("Frame", {
+	Name = "Header",
+	Size = UDim2.new(1, 0, 0, 42),
+	Position = UDim2.fromOffset(0, 0),
+	BackgroundColor3 = Color3.fromRGB(24, 28, 40),
 	BorderSizePixel = 0,
 }, Main)
-new("UICorner", {CornerRadius = UDim.new(0, 8)}, TitleBar)
 
 new("TextLabel", {
-	Size = UDim2.new(1, -40, 1, 0),
-	Position = UDim2.fromOffset(10, 0),
+	Name = "Title",
+	Size = UDim2.new(0, 220, 0, 20),
+	Position = UDim2.fromOffset(14, 4),
 	BackgroundTransparency = 1,
 	Font = Enum.Font.GothamBold,
-	TextSize = 14,
-	TextColor3 = Color3.fromRGB(120, 170, 255),
+	TextSize = 15,
+	TextColor3 = ACCENT,
 	TextXAlignment = Enum.TextXAlignment.Left,
-	Text = "ROB RUSH  |  Jaccoder 5.6",
-}, TitleBar)
+	Text = "JACCODER 5.6",
+}, Header)
 
+new("TextLabel", {
+	Name = "SubTitle",
+	Size = UDim2.new(0, 260, 0, 14),
+	Position = UDim2.fromOffset(14, 23),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.Gotham,
+	TextSize = 10,
+	TextColor3 = TEXT_DIM,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "ROB RUSH  |  Press RightShift for menu",
+}, Header)
+
+new("Frame", {
+	Name = "HeaderLine",
+	Size = UDim2.new(1, -20, 0, 2),
+	Position = UDim2.new(0, 10, 0, 40),
+	BackgroundColor3 = ACCENT,
+	BorderSizePixel = 0,
+}, Header)
+
+-- Close button is a sibling of the header, not a child, so dragging still works.
 local CloseBtn = new("TextButton", {
-	Size = UDim2.fromOffset(26, 26),
-	Position = UDim2.new(1, -30, 0, 4),
-	BackgroundColor3 = Color3.fromRGB(60, 30, 30),
+	Name = "CloseBtn",
+	Size = UDim2.fromOffset(28, 22),
+	Position = UDim2.new(1, -36, 0, 7),
+	BackgroundColor3 = Color3.fromRGB(70, 34, 40),
 	BorderSizePixel = 0,
 	Font = Enum.Font.GothamBold,
-	TextSize = 14,
-	TextColor3 = Color3.fromRGB(255, 140, 140),
+	TextSize = 13,
+	TextColor3 = Color3.fromRGB(255, 150, 150),
 	Text = "X",
-}, TitleBar)
+	ZIndex = 6,
+}, Main)
 new("UICorner", {CornerRadius = UDim.new(0, 6)}, CloseBtn)
 
-local Sidebar = new("ScrollingFrame", {
-	Name = "Sidebar",
-	Size = UDim2.new(0, 96, 1, -42),
-	Position = UDim2.fromOffset(6, 38),
+local TabStrip = new("Frame", {
+	Name = "TabStrip",
+	Size = UDim2.new(1, -24, 0, 30),
+	Position = UDim2.new(0, 12, 0, 48),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	ScrollBarThickness = 0,
-	CanvasSize = UDim2.new(0, 0, 0, 0),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
 }, Main)
-new("UIListLayout", {
-	Padding = UDim.new(0, 4),
-	SortOrder = Enum.SortOrder.LayoutOrder,
-}, Sidebar)
 
 local Body = new("Frame", {
 	Name = "Body",
-	Size = UDim2.new(1, -116, 1, -42),
-	Position = UDim2.fromOffset(108, 38),
+	Size = UDim2.new(1, -24, 1, -92),
+	Position = UDim2.new(0, 12, 0, 84),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 }, Main)
 
--- 2D ESP drawings live in their own full-screen layer under the GUI, so they
--- are not visible to GetDescendants() scans of Workspace/CoreGui/PlayerGui contents
+-- 2D ESP drawings live in their own full-screen layer under the GUI.
 EspLayer = new("Frame", {
 	Name = "JaccoderEspLayer",
 	Size = UDim2.fromScale(1, 1),
@@ -1130,40 +1154,43 @@ FovCircle = new("Frame", {
 new("UICorner", {CornerRadius = UDim.new(1, 0)}, FovCircle)
 new("UIStroke", {Color = Color3.fromRGB(90, 255, 140), Thickness = 1.5, Transparency = 0.25}, FovCircle)
 
--- Tab system: each tab is a ScrollingFrame; the shared widget builders always
--- parent to the current `Body`, so switching tabs swaps `Body` and resets `cursor`.
+-- Tab system: every tab owns a ScrollingFrame inside `Body`. `cursor` is the
+-- next free Y inside the current tab and is saved per tab, so switching tabs
+-- never overlaps widgets. Canvas sizes are set by hand (no AutomaticSize).
 local tabs = {}
 local CurrentTab = nil
 local cursor = 0
 local TabsContainer = Body   -- holds every tab's scrolling frame
+local TAB_COUNT = 3          -- Main / ESP / Aimbot
 
 local function setTab(tab)
 	if not tab then
 		return
 	end
 	for _, t in ipairs(tabs) do
-		t.frame.Visible = (t == tab)
-		t.button.BackgroundColor3 = (t == tab) and Color3.fromRGB(52, 84, 160) or Color3.fromRGB(30, 34, 44)
-		t.button.TextColor3 = (t == tab) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(170, 182, 205)
+		local on = (t == tab)
+		t.frame.Visible = on
+		t.button.BackgroundColor3 = on and Color3.fromRGB(0, 96, 132) or ROW_COLOR
+		t.button.TextColor3 = on and Color3.fromRGB(255, 255, 255) or TEXT_DIM
 	end
 	Body = tab.frame
-	cursor = 0
 	CurrentTab = tab
+	cursor = tab.cursor or 0
 end
 
 local function addTab(name)
 	local order = #tabs + 1
 	local btn = new("TextButton", {
 		Name = "Tab_" .. name,
-		Size = UDim2.new(1, -4, 0, 30),
-		BackgroundColor3 = Color3.fromRGB(30, 34, 44),
+		Size = UDim2.new(1 / TAB_COUNT, -8, 1, 0),
+		Position = UDim2.new((order - 1) / TAB_COUNT, 4, 0, 0),
+		BackgroundColor3 = ROW_COLOR,
 		BorderSizePixel = 0,
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
-		TextColor3 = Color3.fromRGB(170, 182, 205),
+		TextColor3 = TEXT_DIM,
 		Text = name,
-		LayoutOrder = order,
-	}, Sidebar)
+	}, TabStrip)
 	new("UICorner", {CornerRadius = UDim.new(0, 6)}, btn)
 
 	local frame = new("ScrollingFrame", {
@@ -1173,14 +1200,12 @@ local function addTab(name)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 4,
-		ScrollBarImageColor3 = Color3.fromRGB(90, 120, 200),
+		ScrollBarImageColor3 = ACCENT,
 		CanvasSize = UDim2.new(0, 0, 0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		Visible = false,
 	}, TabsContainer)
-	new("UIPadding", {PaddingRight = UDim.new(0, 4)}, frame)
 
-	local tab = {name = name, button = btn, frame = frame}
+	local tab = {name = name, button = btn, frame = frame, cursor = 0}
 	table.insert(tabs, tab)
 	btn.MouseButton1Click:Connect(function()
 		setTab(tab)
@@ -1191,22 +1216,37 @@ end
 local function place(h, gap)
 	local y = cursor
 	cursor = cursor + h + (gap or 6)
+	if CurrentTab then
+		CurrentTab.cursor = cursor
+		CurrentTab.frame.CanvasSize = UDim2.new(0, 0, 0, cursor + 10)
+	end
 	return y
 end
 
 ------ widget builders --------------------------------------------------------
 local function addSection(text)
-	local y = place(22, 4)
-	new("TextLabel", {
+	local y = place(22, 6)
+	local holder = new("Frame", {
 		Size = UDim2.new(1, 0, 0, 22),
 		Position = UDim2.new(0, 0, 0, y),
 		BackgroundTransparency = 1,
+	}, Body)
+	new("Frame", {
+		Size = UDim2.fromOffset(3, 14),
+		Position = UDim2.fromOffset(0, 4),
+		BackgroundColor3 = ACCENT,
+		BorderSizePixel = 0,
+	}, holder)
+	new("TextLabel", {
+		Size = UDim2.new(1, -10, 1, 0),
+		Position = UDim2.fromOffset(10, 0),
+		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
-		TextColor3 = Color3.fromRGB(255, 190, 60),
+		TextColor3 = ACCENT,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = text,
-	}, Body)
+	}, holder)
 end
 
 local function addButton(text, height, callback)
@@ -1214,11 +1254,11 @@ local function addButton(text, height, callback)
 	local btn = new("TextButton", {
 		Size = UDim2.new(1, 0, 0, height),
 		Position = UDim2.new(0, 0, 0, y),
-		BackgroundColor3 = Color3.fromRGB(38, 44, 60),
+		BackgroundColor3 = ROW_COLOR,
 		BorderSizePixel = 0,
 		Font = Enum.Font.GothamMedium,
 		TextSize = 13,
-		TextColor3 = Color3.fromRGB(235, 240, 255),
+		TextColor3 = TEXT_MAIN,
 		Text = text,
 	}, Body)
 	new("UICorner", {CornerRadius = UDim.new(0, 6)}, btn)
@@ -1238,21 +1278,16 @@ local function addButtonRow(textA, cbA, textB, cbB, height)
 		Position = UDim2.new(0, 0, 0, y),
 		BackgroundTransparency = 1,
 	}, Body)
-	local layout = new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, row)
-	local function mk(text, cb, order)
+	local function mk(text, cb, xPos)
 		local b = new("TextButton", {
 			Size = UDim2.new(0.5, -3, 1, 0),
-			BackgroundColor3 = Color3.fromRGB(38, 44, 60),
+			Position = UDim2.new(xPos, 3, 0, 0),
+			BackgroundColor3 = ROW_COLOR,
 			BorderSizePixel = 0,
 			Font = Enum.Font.GothamMedium,
 			TextSize = 13,
-			TextColor3 = Color3.fromRGB(235, 240, 255),
+			TextColor3 = TEXT_MAIN,
 			Text = text,
-			LayoutOrder = order,
 		}, row)
 		new("UICorner", {CornerRadius = UDim.new(0, 6)}, b)
 		b.MouseButton1Click:Connect(function()
@@ -1263,21 +1298,54 @@ local function addButtonRow(textA, cbA, textB, cbB, height)
 		end)
 		return b
 	end
-	mk(textA, cbA, 1)
-	mk(textB, cbB, 2)
-	return layout
+	mk(textA, cbA, 0)
+	mk(textB, cbB, 0.5)
+	return row
 end
 
+-- Toggle = full row button with a sliding switch on the right.
 local function addToggle(stateKey, label, initial, callback)
-	local btn = addButton("", 30, function() end)
+	local y = place(32)
+	local btn = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 32),
+		Position = UDim2.new(0, 0, 0, y),
+		BackgroundColor3 = ROW_COLOR,
+		BorderSizePixel = 0,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextColor3 = TEXT_MAIN,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = label,
+	}, Body)
+	new("UICorner", {CornerRadius = UDim.new(0, 6)}, btn)
+	new("UIPadding", {PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 52)}, btn)
+
+	local sw = new("Frame", {
+		Name = "Switch",
+		Size = UDim2.fromOffset(36, 18),
+		Position = UDim2.new(1, -46, 0.5, -9),
+		BackgroundColor3 = Color3.fromRGB(50, 58, 80),
+		BorderSizePixel = 0,
+		Active = false,
+	}, btn)
+	new("UICorner", {CornerRadius = UDim.new(1, 0)}, sw)
+	local knob = new("Frame", {
+		Name = "Knob",
+		Size = UDim2.fromOffset(14, 14),
+		Position = UDim2.fromOffset(2, 2),
+		BackgroundColor3 = Color3.fromRGB(220, 228, 245),
+		BorderSizePixel = 0,
+		Active = false,
+	}, sw)
+	new("UICorner", {CornerRadius = UDim.new(1, 0)}, knob)
+
 	local function paint()
-		btn.Text = (State[stateKey] and "[ ON ]  " or "[ OFF ]  ") .. label
-		if State[stateKey] then
-			btn.BackgroundColor3 = Color3.fromRGB(40, 110, 70)
-		else
-			btn.BackgroundColor3 = Color3.fromRGB(38, 44, 60)
-		end
+		local on = State[stateKey] and true or false
+		sw.BackgroundColor3 = on and Color3.fromRGB(0, 170, 210) or Color3.fromRGB(50, 58, 80)
+		knob.Position = on and UDim2.new(1, -16, 0, 2) or UDim2.fromOffset(2, 2)
+		btn.TextColor3 = on and Color3.fromRGB(255, 255, 255) or TEXT_MAIN
 	end
+
 	btn.MouseButton1Click:Connect(function()
 		State[stateKey] = not State[stateKey]
 		local ok, err = pcall(callback, State[stateKey])
@@ -1291,46 +1359,74 @@ local function addToggle(stateKey, label, initial, callback)
 end
 
 local function addSlider(label, min, max, value, callback)
-	local y = place(46)
+	local y = place(48)
 	local holder = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 46),
+		Size = UDim2.new(1, 0, 0, 48),
 		Position = UDim2.new(0, 0, 0, y),
-		BackgroundColor3 = Color3.fromRGB(28, 32, 42),
+		BackgroundColor3 = ROW_COLOR,
 		BorderSizePixel = 0,
 	}, Body)
 	new("UICorner", {CornerRadius = UDim.new(0, 6)}, holder)
 
 	local title = new("TextLabel", {
-		Size = UDim2.new(1, -12, 0, 20),
-		Position = UDim2.fromOffset(8, 2),
+		Size = UDim2.new(1, -70, 0, 20),
+		Position = UDim2.fromOffset(10, 2),
 		BackgroundTransparency = 1,
 		Font = Enum.Font.GothamMedium,
 		TextSize = 12,
-		TextColor3 = Color3.fromRGB(220, 228, 245),
+		TextColor3 = TEXT_MAIN,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = label .. ": " .. tostring(value),
+		Text = label,
+	}, holder)
+
+	local valueLabel = new("TextLabel", {
+		Size = UDim2.fromOffset(56, 20),
+		Position = UDim2.new(1, -62, 0, 2),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = ACCENT,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Text = tostring(value),
 	}, holder)
 
 	local track = new("Frame", {
-		Size = UDim2.new(1, -16, 0, 6),
-		Position = UDim2.new(0, 8, 0, 30),
+		Name = "Track",
+		Size = UDim2.new(1, -20, 0, 6),
+		Position = UDim2.new(0, 10, 0, 32),
 		BackgroundColor3 = Color3.fromRGB(60, 68, 88),
 		BorderSizePixel = 0,
 	}, holder)
 	new("UICorner", {CornerRadius = UDim.new(1, 0)}, track)
 
 	local fill = new("Frame", {
+		Name = "Fill",
 		Size = UDim2.new(0, 0, 1, 0),
-		BackgroundColor3 = Color3.fromRGB(80, 140, 255),
+		Position = UDim2.fromOffset(0, 0),
+		BackgroundColor3 = ACCENT,
 		BorderSizePixel = 0,
+		Active = false,
 	}, track)
 	new("UICorner", {CornerRadius = UDim.new(1, 0)}, fill)
 
+	local knob = new("Frame", {
+		Name = "Knob",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(12, 12),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		BackgroundColor3 = Color3.fromRGB(235, 242, 255),
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 2,
+	}, track)
+	new("UICorner", {CornerRadius = UDim.new(1, 0)}, knob)
+
 	local function setValue(v, fire)
 		v = math.clamp(math.floor(v + 0.5), min, max)
-		title.Text = label .. ": " .. tostring(v)
+		valueLabel.Text = tostring(v)
 		local alpha = (v - min) / math.max(max - min, 1)
 		fill.Size = UDim2.new(alpha, 0, 1, 0)
+		knob.Position = UDim2.new(alpha, 0, 0.5, 0)
 		if fire then
 			local ok, err = pcall(callback, v)
 			if not ok then
@@ -1375,13 +1471,13 @@ end
 do
 	local dragging = false
 	local dragStart, startPos
-	TitleBar.InputBegan:Connect(function(input)
+	table.insert(Connections, Header.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
 			startPos = Main.Position
 		end
-	end)
+	end))
 	table.insert(Connections, UserInputService.InputChanged:Connect(function(input)
 		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
 			local delta = input.Position - dragStart
@@ -1412,6 +1508,7 @@ do
 		end
 	end))
 end
+
 
 ------------------------------------------------------------------------------
 -- BUILD MENU
